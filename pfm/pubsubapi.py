@@ -36,6 +36,8 @@ class PubSubAPI:
         self.sf_password = os.getenv('SALESFORCE_PASSWORD', 'env-var-empty')
         self.sf_security_token = os.getenv('SALESFORCE_SECURITY_TOKEN', 'env-var-empty')
         self.sf_domain_url = os.getenv('SALESFORCE_DOMAIN_URL')
+        self.sf_consumer_key = os.getenv('SALESFORCE_CONSUMER_KEY')
+        self.sf_consumer_secret = os.getenv('SALESFORCE_CONSUMER_SECRET')
         self.sf_soap_path = os.getenv('SALESFORCE_SOAP_PATH', '/services/Soap/u/59.0/')
         self.sf_channel_host_port = os.getenv('SALESFORCE_CHANNEL_HOST_PORT', 'api.pubsub.salesforce.com:7443')
         self.sf_topic = os.getenv('SALESFORCE_TOPIC', 'env-var-empty')
@@ -77,6 +79,37 @@ class PubSubAPI:
         return self.auth_meta_data;
 
     def login(self):
+        # fall back to the username/password SOAP login when no connected app is configured
+        if self.sf_consumer_key and self.sf_consumer_secret:
+            return self.login_client_credentials()
+        return self.login_soap()
+
+    def login_client_credentials(self):
+        # only works against the My Domain URL, not login.salesforce.com or test.salesforce.com
+        url = f"{self.sf_domain_url.rstrip('/')}/services/oauth2/token"
+
+        self.logger.info("Logging into Salesforce with client credentials")
+        res = requests.post(url, data={
+            'grant_type': 'client_credentials',
+            'client_id': self.sf_consumer_key,
+            'client_secret': self.sf_consumer_secret
+        }, timeout=60)
+
+        if res.status_code != 200:
+            self.logger.error(f"Salesforce token request failed: {res.status_code} {res.text}")
+            raise Exception("Salesforce client credentials login failed")
+        token = res.json()
+
+        self.auth_meta_data = (
+            ('accesstoken', token['access_token']),
+            ('instanceurl', token['instance_url']),
+            # id looks like https://<host>/id/<organization id>/<user id>
+            ('tenantid', token['id'].split('/')[-2])
+        )
+
+        return self.auth_meta_data
+
+    def login_soap(self):
         url = f"""{self.sf_domain_url}{self.sf_soap_path}"""
         xml = f"""<soapenv:Envelope xmlns:soapenv='http://schemas.xmlsoap.org/soap/envelope/'
         xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'
